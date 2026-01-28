@@ -3,6 +3,8 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import json
+import logging
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional, Dict, List, Tuple
@@ -12,6 +14,14 @@ import requests
 from PIL import Image
 from io import BytesIO
 from tqdm import tqdm
+
+try:
+    import imagehash
+    HAS_IMAGEHASH = True
+except ImportError:
+    HAS_IMAGEHASH = False
+
+logger = logging.getLogger(__name__)
 
 
 _URL_RE = re.compile(r"^https?://", re.IGNORECASE)
@@ -47,6 +57,7 @@ def _url_cache_key(url: str) -> str:
 def _download_one(url: str, cfg: ImageDownloadConfig) -> Tuple[str, Optional[int], Optional[str], Optional[bytes], str]:
     """Returns (status, http_status, content_type, bytes, error_message)."""
     if not _URL_RE.match(url):
+        logger.warning(f"Invalid URL scheme: {url[:100]}")
         return "invalid_url", None, None, None, "URL must start with http/https"
 
     cfg.cache_dir.mkdir(parents=True, exist_ok=True)
@@ -57,7 +68,9 @@ def _download_one(url: str, cfg: ImageDownloadConfig) -> Tuple[str, Optional[int
     if cache_path.exists() and meta_path.exists():
         # load cached bytes
         b = cache_path.read_bytes()
-        meta = pd.read_json(meta_path, typ="series").to_dict()
+        with open(meta_path, 'r') as f:
+            meta = json.load(f)
+        logger.debug(f"Cache hit: {url[:100]}")
         return "ok", int(meta.get("http_status", 200)), meta.get("content_type"), b, ""
 
     if cfg.offline:
@@ -70,16 +83,21 @@ def _download_one(url: str, cfg: ImageDownloadConfig) -> Tuple[str, Optional[int
             http_status = r.status_code
             content_type = r.headers.get("Content-Type")
             if http_status >= 400:
+                logger.warning(f"HTTP {http_status} for {url[:100]}")
                 return "http_error", http_status, content_type, None, f"HTTP {http_status}"
             b = r.content
             cache_path.write_bytes(b)
             meta = {"http_status": http_status, "content_type": content_type, "bytes": len(b)}
-            pd.Series(meta).to_json(meta_path)
+            with open(meta_path, 'w') as f:
+                json.dump(meta, f)
+            logger.info(f"Downloaded: {url[:100]} ({len(b)} bytes)")
             return "ok", http_status, content_type, b, ""
         except requests.exceptions.Timeout:
             last_err = "timeout"
+            logger.warning(f"Timeout (attempt {attempt+1}/{cfg.max_retries+1}): {url[:100]}")
         except Exception as e:
             last_err = f"{type(e).__name__}: {e}"
+            logger.error(f"Error (attempt {attempt+1}/{cfg.max_retries+1}): {url[:100]} - {last_err}")
     return "other_error", None, None, None, last_err
 
 
@@ -101,6 +119,7 @@ def build_listing_images_table(listings_subset: pd.DataFrame, cfg: ImageDownload
                 "width": None,
                 "height": None,
                 "sha256": None,
+                "phash": None,
                 "error": "no image_urls"
             })
             continue
@@ -109,7 +128,7 @@ def build_listing_images_table(listings_subset: pd.DataFrame, cfg: ImageDownload
             un = _normalize_url(u)
             status, http_status, content_type, b, err = _download_one(un, cfg)
             width = height = None
-            sha256 = None
+            sha256 = phash = None
             nbytes = None
             if b:
                 nbytes = len(b)
@@ -117,6 +136,8 @@ def build_listing_images_table(listings_subset: pd.DataFrame, cfg: ImageDownload
                 try:
                     im = Image.open(BytesIO(b))
                     width, height = im.size
+                    if HAS_IMAGEHASH:
+                        phash = str(imagehash.phash(im))
                 except Exception as e:
                     status = "other_error" if status == "ok" else status
                     err = err or f"PIL_error: {e}"
@@ -133,6 +154,12 @@ def build_listing_images_table(listings_subset: pd.DataFrame, cfg: ImageDownload
                 "width": width,
                 "height": height,
                 "sha256": sha256,
+                "phash": phash,
                 "error": err if err else None
             })
-    return pd.DataFrame(rows)
+    
+    df = pd.DataFrame(rows)
+    # Dedupe images by sha256 hash (bonus feature)
+    if "sha256" in df.columns:
+        df["is_duplicate_image"] = df["sha256"].notna() & df.duplicated(subset=["sha256"], keep="first")
+    return df

@@ -13,6 +13,9 @@ _CURRENCY_PATTERNS = [
     (re.compile(r"^\s*(EUR)\s*(\d+(?:\.\d+)?)\s*$", re.IGNORECASE), "EUR"),
     (re.compile(r"^\s*(GBP)\s*(\d+(?:\.\d+)?)\s*$", re.IGNORECASE), "GBP"),
     (re.compile(r"^\s*(INR)\s*(\d+(?:\.\d+)?)\s*$", re.IGNORECASE), "INR"),
+    (re.compile(r"^\s*(\d+(?:\.\d+)?)\s*(EUR)\s*$", re.IGNORECASE), "EUR"),
+    (re.compile(r"^\s*(\d+(?:\.\d+)?)\s*(GBP)\s*$", re.IGNORECASE), "GBP"),
+    (re.compile(r"^\s*(\d+(?:\.\d+)?)\s*(INR)\s*$", re.IGNORECASE), "INR"),
 ]
 
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
@@ -71,7 +74,7 @@ def parse_weight_to_kg(x: Any) -> Optional[float]:
         return float(m.group(1)) / 1000.0
     m = re.match(r"^(\d+(?:\.\d+)?)(lb|lbs)$", s, re.IGNORECASE)
     if m:
-        return float(m.group(1)) * 0.45359237
+        return float(m.group(1)) * 0.453592
 
     # numeric without unit -> treat as kg? (decide and document)
     try:
